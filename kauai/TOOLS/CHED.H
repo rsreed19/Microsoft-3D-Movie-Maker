@@ -12,7 +12,7 @@
 #ifndef CHED_H
 #define CHED_H
 
-#include "../../kauai/SRC/KIDFRAME.H"
+#include "kidframe.h"
 #include "chedres.h"
 
 

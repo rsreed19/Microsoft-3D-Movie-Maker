@@ -26,7 +26,7 @@ Actors, Text boxes, etc.
 
 ***************************************************************************/
 
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 #define krScaleMouseRecord BR_SCALAR(0.20)

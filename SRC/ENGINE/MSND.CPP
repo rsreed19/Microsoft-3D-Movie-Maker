@@ -22,7 +22,7 @@
 	An MSND chunk with _fInvalid set requires no child.
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 #include "audioman.h"
 
 ASSERTNAME

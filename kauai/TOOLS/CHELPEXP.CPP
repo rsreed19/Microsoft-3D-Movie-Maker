@@ -9,7 +9,7 @@
 	Routines to export help topics to chomp input format.
 
 ***************************************************************************/
-#include "../../kauai/SRC/KIDFRAME.H"
+#include "kidframe.h"
 #include "chelpexp.h"
 ASSERTNAME
 

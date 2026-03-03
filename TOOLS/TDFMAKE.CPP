@@ -20,7 +20,7 @@
 	under the TDF.
 
 ***************************************************************************/
-#include "../INC/SOC.H"
+#include "soc.h"
 #include "tdfmake.h"
 ASSERTNAME
 

@@ -38,7 +38,7 @@
 	short names.
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(TAGM)

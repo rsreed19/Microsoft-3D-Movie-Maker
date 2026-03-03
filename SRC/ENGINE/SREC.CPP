@@ -9,7 +9,7 @@
 	Review Status: reviewed
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 
 ASSERTNAME
 

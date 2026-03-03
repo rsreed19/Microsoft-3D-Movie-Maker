@@ -17,7 +17,7 @@
 	full view resolution.
 
 ***************************************************************************/
-#include "../BREN/INC/BREN.H"
+#include "bren.h"
 
 // REVIEW *****: _pgptStretch is completely unused...remove it!
 

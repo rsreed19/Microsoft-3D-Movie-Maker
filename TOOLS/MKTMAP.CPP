@@ -12,9 +12,9 @@
 
 ***************************************************************************/
 #include <stdio.h>
-#include "../kauai/SRC/FRAME.H"
-#include "../BREN/INC/BREN.H"
-#include "../kauai/SRC/mssio.h"
+#include "frame.h"
+#include "bren.h"
+#include "mssio.h"
 ASSERTNAME
 
 

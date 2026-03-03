@@ -6,7 +6,7 @@
 	Review Status: REVIEWED - any changes to this file must be reviewed!
 
 ***************************************************************************/
-#include "../BREN/INC/BREN.H"
+#include "bren.h"
 ASSERTNAME
 
 RTCLASS(ZBMP)

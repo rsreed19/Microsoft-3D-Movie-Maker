@@ -12,7 +12,7 @@
 //
 //  This file contains all functionality for text box manipulation.
 //
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(TBOX)

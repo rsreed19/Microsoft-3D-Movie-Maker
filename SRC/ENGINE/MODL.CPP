@@ -9,7 +9,7 @@
 	Review Status: REVIEWED - any changes to this file must be reviewed!
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(MODL)

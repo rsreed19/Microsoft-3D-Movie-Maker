@@ -38,7 +38,7 @@
 	      +---ZBMP (chid 0)
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(BKGD)

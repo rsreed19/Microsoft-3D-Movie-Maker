@@ -70,7 +70,7 @@
 
 ***************************************************************************/
 
-#include "../../INC/SOC.H"
+#include "soc.h"
 #include "studio.h"
 
 ASSERTNAME

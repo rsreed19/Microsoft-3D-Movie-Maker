@@ -111,7 +111,7 @@
 	instead of working backwards from the BACT's material field.
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(BODY)

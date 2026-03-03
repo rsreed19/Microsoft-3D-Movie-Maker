@@ -114,7 +114,7 @@
 
 ***************************************************************************/
 
-#include "../INC/SITOBREN.H"
+#include "sitobren.h"
 ASSERTNAME
 
 #ifdef DEBUG

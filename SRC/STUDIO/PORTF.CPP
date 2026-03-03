@@ -9,7 +9,7 @@
 	Review Status: peted has reviewed. Final version not yet approved.
 
 ***************************************************************************/
-#include "../../INC/STUDIO.H"
+#include "studio.h"
 #include "commctrl.h"
 
 ASSERTNAME

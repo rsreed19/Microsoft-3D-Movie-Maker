@@ -21,7 +21,7 @@
 	costume changer easel.
 
 ***************************************************************************/
-#include "../../INC/STUDIO.H"
+#include "studio.h"
 ASSERTNAME
 
 #define kdtimFrame (kdtimSecond / kfps) // clock ticks per frame

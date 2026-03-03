@@ -18,7 +18,7 @@
 	
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 const CHID kchidPath = 0;

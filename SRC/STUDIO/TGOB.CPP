@@ -13,7 +13,7 @@
 
 ***************************************************************************/
 
-#include "../../INC/STUDIO.H"
+#include "studio.h"
 
 ASSERTNAME
 RTCLASS(TGOB)

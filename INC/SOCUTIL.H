@@ -16,7 +16,7 @@
 
 extern "C"
 	{
-	#include "../BREN/INC/brender.h"
+	#include "brender.h"
 	};
 
 typedef class ACTR *PACTR;

@@ -12,7 +12,7 @@
 	then by	CTG, then by CNO.
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(TAGL)

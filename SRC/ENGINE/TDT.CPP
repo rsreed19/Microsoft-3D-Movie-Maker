@@ -37,7 +37,7 @@
 	a problem.
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(TDT)

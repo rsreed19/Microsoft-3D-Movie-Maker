@@ -9,7 +9,7 @@
 	Review Status: Reviewed
 
 ***************************************************************************/
-#include "../../INC/STUDIO.H"
+#include "studio.h"
 ASSERTNAME
 
 RTCLASS(SPLOT)

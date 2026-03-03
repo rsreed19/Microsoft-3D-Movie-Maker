@@ -10,7 +10,7 @@
 //
 //  This file contains all functionality for movie manipulation.
 //
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 //

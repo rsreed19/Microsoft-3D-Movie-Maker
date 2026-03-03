@@ -12,7 +12,7 @@
 #ifndef CHELP_H
 #define CHELP_H
 
-#include "../../kauai/SRC/KIDFRAME.H"
+#include "kidframe.h"
 #include "chelpexp.h"
 #include "chelpres.h"
 

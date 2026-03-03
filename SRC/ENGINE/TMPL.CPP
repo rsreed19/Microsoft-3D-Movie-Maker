@@ -63,7 +63,7 @@
 	be CMID 0 for the shirt, 2 for the pants, and 5 for the head.
 
 ***************************************************************************/
-#include "../../INC/SOC.H"
+#include "soc.h"
 ASSERTNAME
 
 RTCLASS(ACTN)

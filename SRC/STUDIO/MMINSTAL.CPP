@@ -40,14 +40,14 @@
 
 ******************************************************************************/
 
-#include "../../INC/STUDIO.H"
+#include "studio.h"
 #include <mmsystem.h>   // winmm.lib
 #include <mmreg.h>      // required by msacm.h
 #include <msacm.h>      // msacm32.lib
 #include <vfw.h>        // vfw32.lib
 
 #include "mminstal.h"
-#include "../../INC/utestres.h"	
+#include "utestres.h"	
 
 /******************************************************************************
 

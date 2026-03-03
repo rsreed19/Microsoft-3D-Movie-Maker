@@ -11,7 +11,7 @@
 
 ***************************************************************************/
 #include <stdio.h>
-#include "../../kauai/SRC/FRAME.H"
+#include "frame.h"
 ASSERTNAME
 
 bool _FGetLwFromSzs(PSZS pszs, long *plw);

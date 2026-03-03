@@ -3,7 +3,7 @@
 	Texture map (br_pixmap wrapper) class
 
 ***************************************************************************/
-#include "../BREN/INC/BREN.H"
+#include "bren.h"
 
 ASSERTNAME
 
