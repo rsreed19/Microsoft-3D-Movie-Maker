@@ -1,8 +1,115 @@
-//! Minimal, idiomatic Rust translation of the C++ `ACTR` constructor.
-//!
-//! This file defines `Actor` and a simple `new()` constructor that mirrors
-//! the C++ initialization semantics (sentinel constants and option-wrapped
-//! tags). Additional fields and behavior can be expanded incrementally.
+/* Copyright (c) Microsoft Corporation.
+   Licensed under the MIT License. */
+
+/***************************************************************************
+	Actor Engine
+
+	Primary Author : *****
+	Review Status: Reviewed
+	
+	Actors contain:
+	1. A path, pglrpt, which is a gl of route points, the nodes of the path.
+	2. An event list, pggaev, which is a list of variable size events
+		occurring on or between nodes on the path.
+	3. A motion match list of sounds applicable during the current action.	
+	4. State variables	
+	
+	See Movie.doc for a detailed description of the functionality.
+
+	Routes consists of one or more subroutes which can be separately
+	translated, deleted, etc.  
+	
+	This is a *where* based model of editing.  Events occur at specified
+	locations along the path.  The path is linear between nodes.  Each
+	node represents the point at which the actor was located in the original
+	path recording session.  It is not redefined on resizing or motion fill.
+	Instead, the event list is edited.  The mouse input is however, smoothed
+	in movie before actor is called.
+
+	The one exception to events being executed based on location is the
+	aetAdd event, which is executed at its specified time.
+	Due to motion fill inheriting the static or non-static path property,
+	note that it is (no longer) possible for motion fill to cause an
+	actor to not reach the end of a subroute.
+
+	Misc comments:
+
+	Actors begin each subroute with the	default costume, reimposed
+	automatically by the code at every new subroute.	Any
+	initialization events are then CHANGE events, post applied via
+	events in the event stream.	When a new subroute is created, the
+	new initialization events are copied from the previous subroute, 
+	if one exists, and from the following subroute if no previous subroute 
+	exists.
+
+	Subroutes can be pushed in time by record, rerecord, & sooner/later.
+	An actor is represented at at most one location at any given time.
+
+	All events located <= _rtelCur on the path are executed at the end
+	of any given frame. (See FGotoFrame()). 
+
+	Each subroute has an aetAdd event as its first event in the event list.
+
+	Rotation transformations are absolute, not cumulative. The transformation
+	effective at the current frame is stored in _xfrm.  There are now two
+	fundamentally different types of rotation.  The aetRotF represent forward
+	rotation and have path orientation applied concurrently.  The aetRotH 
+	apply to static segments only and do not have path orientation post
+	applied.  _xfrm represents both, and _fUseBmat34 flags (for each frame)
+	which transformation is to be applied when the body is positioned.
+	The aetRotH events take precedence over aetRotF events if both exist in the
+	same frame. This is necessary to allow the aetRotF events to control future
+	path rotation while still allowing single frame orientation.  The aetRotF
+	events nuke the aetRotH events, however, in order to allow the user to 
+	visibly see the forward rotation currently being applied. 
+
+	Costume changes are per body part set.	
+
+	Freeze inhibits cel advancement. 
+	Step size events control floating as well as cel advancement in place.
+	Each subpath is terminated with a step=0 and a freeze event.
+
+	Each actor is visible (not hidden, though possibly out of view) between
+	aetAdd and aetRem events.
+
+	The stretch events, aetPull, do not alter step size.  Uniform stretching,
+	aetSize events, do.
+
+	Move events are used to translate the path forward of the event by the
+	delta-xyz value in the event.  These are therefore cumulative, so that
+	(unlike rotations), a move at frame 50 followed by a move at frame 20
+	will result in frame 50 -to- end-of-subroute being translated by the sum
+	of the translations at frames 20 and 50.  Tweak events do not translate
+	the path, but instead change the current display location only.
+	
+	This code carefully maintains wysiwyg.  There are two parts to this.
+	One part is the maintenance of exact location, so that if a recorded
+	actor follows a specific path (eg, through rather than into doorways)
+	that path is retained exactly.  A second part is that by <calculating>
+	exact locations (unaltered by numerical roundoff), a carefully edited
+	and synchronized actor will not end up one frame off in time on replay.
+	Both were considered high priority be design.
+
+	Actors currently proceed to the end of their path, taking a potentially
+	partial step at the end.  As a result, to maintain wysiwyg, actors
+	display at the location of aetActn and aetStep events.  
+	NOTE: This UI decision probably added more complexity to the
+	code than it gained in UI functionality.  Had actors always
+	displayed only at full step increments, these scenarios would not
+	include wysiwyg issues.
+
+	Frame numbers are stored with the events, but are not guaranteed to be 
+	correct for frame numbers larger than current frame _nfrmCur. 
+	FComputeLifetime() guarantees these for all frames, but FComputeLifetime()
+	can fail -> the code should not rely on future nfrm values.
+
+	The route is translated by _dxyzFullRte in class ACTR.
+	Each subroute is additionally translated by _dxyzSubRte.
+	_dxyzRte combines the overall actor translation for efficiency only.
+																								
+***************************************************************************/
+
+// Idiomatic Rust translation of the C++ `ACTR` constructor.
 
 pub const ARID_NIL: i32 = -1;
 pub const KSID_INVALID: i32 = -1;
@@ -10,7 +117,7 @@ pub const KLW_MAX: i32 = 0x7FFFFFFF;
 pub const KLW_MIN: i32 = -KLW_MAX;
 pub const KNFRM_INVALID: i32 = KLW_MAX;
 
-/// Minimal placeholder types to model C++ pointers used in `ACTR`.
+/// Minimal types to model C++ pointers used in `ACTR`.
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::io::Write;
@@ -18,42 +125,6 @@ use std::io::Write;
 // compression utilities for binary serialization
 use flate2::{write::GzEncoder, read::GzDecoder, Compression};
 
-// no direct import needed for bincode functions
-
-// From kauai/SRC/CHUNK.H and CRF.H
-pub type Ctg = u32; // chunk tag/type (typedef ulong)
-pub type Cno = u32; // chunk number (typedef ulong)
-
-#[derive(Debug)]
-pub struct Crf; // Placeholder for class CRF; PCRF = *mut CRF
-
-/// Full TAG structure from INC/TAGMAN.H:
-/// struct TAG {
-///     long sid;     // Source ID (or ksidUseCrf)
-///     PCRF pcrf;    // File to look in for this chunk if sid is ksidUseCrf
-///     CTG ctg;      // CTG of chunk
-///     CNO cno;      // CNO of chunk
-/// };
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Tag {
-    pub sid: i32,                      // Source ID (or ksidUseCrf)
-    #[serde(skip_serializing, skip_deserializing)]
-    pub pcrf: Option<Rc<RefCell<Crf>>>, // File reference (None if not ksidUseCrf)
-    pub ctg: Ctg,                      // Chunk Type Group
-    pub cno: Cno,                      // Chunk Number
-}
-
-impl Tag {
-    /// Create a new invalid TAG (sid = ksidInvalid).
-    pub fn invalid() -> Self {
-        Self {
-            sid: KSID_INVALID,
-            pcrf: None,
-            ctg: 0,
-            cno: 0,
-        }
-    }
-}
 
 /// XYZ — a point in 3D space along an actor's route.
 /// From INC/ACTOR.H: struct XYZ.
@@ -120,29 +191,30 @@ pub struct Aev {
 pub struct Smm {
     pub aev: Aev,
     // aevsnd data would follow
+    pub aevsnd: Aevsnd,
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct Bmat34 {
-    // br_matrix34 is a 3x4 transformation matrix from Brender.
-    // For now, keep as an opaque wrapper.
-    // In production, could use nalgebra::Matrix3x4 or similar,
-    // or bind to Brender's br_matrix34 via FFI.
-    _data: [f32; 12],
-}
+// #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+// pub struct Bmat34 {
+//     // br_matrix34 is a 3x4 transformation matrix from Brender.
+//     // For now, keep as an opaque wrapper.
+//     // In production, could use nalgebra::Matrix3x4 or similar,
+//     // or bind to Brender's br_matrix34 via FFI.
+//     _data: [f32; 12],
+// }
 
-impl Bmat34 {
-    /// Create an identity matrix (no rotation/scale, zero translation).
-    pub fn identity() -> Self {
-        Self {
-            _data: [
-                1.0, 0.0, 0.0, 0.0,  // row 0: 1 0 0 | 0
-                0.0, 1.0, 0.0, 0.0,  // row 1: 0 1 0 | 0
-                0.0, 0.0, 1.0, 0.0,  // row 2: 0 0 1 | 0
-            ],
-        }
-    }
-}
+// impl Bmat34 {
+//     /// Create an identity matrix (no rotation/scale, zero translation).
+//     pub fn identity() -> Self {
+//         Self {
+//             _data: [
+//                 1.0, 0.0, 0.0, 0.0,  // row 0: 1 0 0 | 0
+//                 0.0, 1.0, 0.0, 0.0,  // row 1: 0 1 0 | 0
+//                 0.0, 0.0, 1.0, 0.0,  // row 2: 0 0 1 | 0
+//             ],
+//         }
+//     }
+// }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AevPull {
@@ -165,10 +237,12 @@ impl Default for AevPull {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Xfrm {
     // Transformation state for actor (from INC/ACTOR.H: struct XFRM)
-    pub bmat34_fwd: Bmat34,     // Rotation fwd: path rotation post applied
+    //pub bmat34_fwd: Bmat34,     // Rotation fwd: path rotation post applied
+    pub bmat34_fwd: nalgebra::Matrix3x4<f32>,     // Rotation fwd: path rotation post applied
     pub aevpull: AevPull,       // Stretching (pulling) constants
     pub r_scale_step: f32,      // Uniform scaling to be applied to step size
-    pub bmat34_cur: Bmat34,     // Path independent single frame & static rotation
+    //pub bmat34_cur: Bmat34,     // Path independent single frame & static rotation
+    pub bmat34_cur: nalgebra::Matrix3x4<f32>,     // Path independent single frame & static rotation
     pub xa_path: f32,            // Path portion of rotation (x angle)
     pub ya_path: f32,            // Path portion of rotation (y angle)
     pub za_path: f32,            // Path portion of rotation (z angle)
@@ -211,290 +285,6 @@ impl<T> Gl<T> {
     }
 }
 
-/// Actor Template — contains body & action list for an actor.
-/// TMPL *_ptmpl in C++ (raw pointer).
-/// For Rust, wrap in Rc<RefCell<Tmpl>> for shared mutable ownership.
-#[derive(Debug)]
-pub struct Tmpl;
-
-/// Actor Body — visual representation and animation state.
-/// BODY *_pbody in C++ (raw pointer).
-/// For Rust, wrap in Rc<RefCell<Body>> for shared mutable ownership.
-#[derive(Debug)]
-pub struct Body;
-
-/// Scene — container for actors and other elements in a movie scene.
-/// SCEN *_pscen in C++ (raw pointer).
-///
-/// In Rust we maintain a list of strong references to actors so the scene
-/// owns them, while each actor holds a weak back-pointer to avoid cycles.
-#[derive(Debug, Default)]
-pub struct Scen {
-    /// Optional human-readable scene name.
-    pub name: String,
-    /// When the scene was created or saved (seconds since UNIX epoch).
-    pub timestamp: Option<u64>,
-    actors: Vec<Rc<RefCell<Actor>>>,
-}
-
-impl Scen {
-    pub fn new() -> Self {
-        Self { name: String::new(), timestamp: None, actors: Vec::new() }
-    }
-
-    /// Return an iterator over the actors (strong `Rc` clones).
-    pub fn iter(&self) -> impl Iterator<Item = Rc<RefCell<Actor>>> + '_ {
-        self.actors.iter().cloned()
-    }
-
-    /// Return mutable iterator over the actors (mutable borrow of each).
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Rc<RefCell<Actor>>> {
-        self.actors.iter_mut()
-    }
-
-    /// Iterate over actor IDs (copying the integers).
-    pub fn iter_ids(&self) -> impl Iterator<Item = i32> + '_ {
-        self.actors.iter().map(|a| a.borrow().arid)
-    }
-
-    /// Iterate only over actors currently on stage.
-    pub fn iter_on_stage(&self) -> impl Iterator<Item = Rc<RefCell<Actor>>> + '_ {
-        self.actors
-            .iter()
-            .filter(|a| a.borrow().is_on_stage())
-            .cloned()
-    }
-
-    /// Mutable iterator for actors on stage (allows mutation of the Rc pointers).
-    pub fn iter_mut_on_stage(&mut self) -> impl Iterator<Item = &mut Rc<RefCell<Actor>>> {
-        self.actors.iter_mut().filter(|a| a.borrow().is_on_stage())
-    }
-
-    /// Set the scene's human-readable name. Useful for UI labels.
-    pub fn set_name(&mut self, name: impl Into<String>) {
-        self.name = name.into();
-    }
-
-    /// Clear any name previously assigned.
-    pub fn clear_name(&mut self) {
-        self.name.clear();
-    }
-
-    /// Get the scene name (may be empty).
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Update the timestamp to the current system time.
-    pub fn update_timestamp(&mut self) {
-        self.timestamp = Some(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-        );
-    }
-
-    /// Clear both name and timestamp metadata.
-    pub fn clear_metadata(&mut self) {
-        self.name.clear();
-        self.timestamp = None;
-    }
-
-    /// Quick debug summary including actor count and name.
-    pub fn summary(&self) -> String {
-        format!("Scene {{ name: '{}', actors: {} }}", self.name, self.actor_count())
-    }
-
-    /// Create a serializable snapshot of the scene containing every actor.
-    fn snapshot(&self) -> SceneSnapshot {
-        SceneSnapshot {
-            name: self.name.clone(),
-            timestamp: self.timestamp,
-            actors: self
-                .actors
-                .iter()
-                .map(|a| a.borrow().snapshot())
-                .collect(),
-        }
-    }
-
-    /// Save the scene to a JSON file (using actor snapshots).
-    pub fn save_to_file<P: AsRef<std::path::Path>>(&self, path: P) -> Result<(), String> {
-        let mut snap = self.snapshot();
-        // ensure timestamp is set when saving
-        if snap.timestamp.is_none() {
-            snap.timestamp = Some(std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0));
-        }
-        let data = serde_json::to_string(&snap).map_err(|e| e.to_string())?;
-        std::fs::write(path, data).map_err(|e| e.to_string())
-    }
-
-    /// Save the scene to a compressed binary file (gzipped json).
-    pub fn save_to_binary<P: AsRef<std::path::Path>>(&self, path: P) -> Result<(), String> {
-        let mut snap = self.snapshot();
-        if snap.timestamp.is_none() {
-            snap.timestamp = Some(std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0));
-        }
-        let uncompressed = serde_json::to_vec(&snap).map_err(|e| e.to_string())?;
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&uncompressed).map_err(|e| e.to_string())?;
-        let compressed = encoder.finish().map_err(|e| e.to_string())?;
-        std::fs::write(path, compressed).map_err(|e| e.to_string())
-    }
-
-    /// Add an actor to this scene. Requires owning `Rc` for both scene and actor
-    /// so we can set the actor's weak scene pointer correctly.
-    pub fn add_actor(scene_rc: &Rc<RefCell<Scen>>, actor: Rc<RefCell<Actor>>) {
-        actor.borrow_mut().pscen = Some(Rc::downgrade(scene_rc));
-        scene_rc.borrow_mut().actors.push(actor);
-    }
-
-    /// Remove an actor by index; returns removed actor if exists.
-    pub fn remove_actor(&mut self, idx: usize) -> Option<Rc<RefCell<Actor>>> {
-        if idx < self.actors.len() {
-            Some(self.actors.remove(idx))
-        } else {
-            None
-        }
-    }
-
-    /// Number of actors currently in the scene.
-    pub fn actor_count(&self) -> usize {
-        self.actors.len()
-    }
-
-    /// Iterate actor IDs for debug.
-    pub fn actor_ids(&self) -> Vec<i32> {
-        self.actors
-            .iter()
-            .map(|a| a.borrow().arid)
-            .collect()
-    }
-
-    /// Find an actor by its `arid`. Returns a clone of the Rc if found.
-    pub fn find_actor_by_id(&self, arid: i32) -> Option<Rc<RefCell<Actor>>> {
-        for actor in &self.actors {
-            if actor.borrow().arid == arid {
-                return Some(Rc::clone(actor));
-            }
-        }
-        None
-    }
-
-    /// Locate the index of an actor by ID within the scene array.
-    pub fn find_actor_index(&self, arid: i32) -> Option<usize> {
-        self.actors.iter().position(|a| a.borrow().arid == arid)
-    }
-
-    /// Remove an actor by its ID. Returns the removed actor if present.
-    pub fn remove_actor_by_id(&mut self, arid: i32) -> Option<Rc<RefCell<Actor>>> {
-        if let Some(idx) = self.find_actor_index(arid) {
-            return Some(self.actors.remove(idx));
-        }
-        None
-    }
-
-    /// Clear all actors from this scene.
-    pub fn clear(&mut self) {
-        self.actors.clear();
-    }
-
-    /// Reconstruct a scene from a snapshot file previously created by
-    /// [`save_to_file`]. Returns an `Rc<RefCell<Scen>>` since scenes are
-    /// typically manipulated via shared ownership.
-    pub fn load_from_file<P: AsRef<std::path::Path>>(path: P) -> Result<Rc<RefCell<Scen>>, String> {
-        let data = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let snap: SceneSnapshot = serde_json::from_str(&data).map_err(|e| e.to_string())?;
-        let scene_rc = Rc::new(RefCell::new(Scen::new()));
-        // restore metadata
-        scene_rc.borrow_mut().name = snap.name.clone();
-        scene_rc.borrow_mut().timestamp = snap.timestamp;
-        for actor_snap in snap.actors {
-            let actor = Actor::from_snapshot(actor_snap).into_rc();
-            Scen::add_actor(&scene_rc, actor);
-        }
-        Ok(scene_rc)
-    }
-
-    /// Load a scene from a compressed binary file previously created by
-    /// [`save_to_binary`].
-    pub fn load_from_binary<P: AsRef<std::path::Path>>(path: P) -> Result<Rc<RefCell<Scen>>, String> {
-        let compressed = std::fs::read(path).map_err(|e| e.to_string())?;
-        let mut decoder = GzDecoder::new(&compressed[..]);
-        let mut decompressed = Vec::new();
-        std::io::copy(&mut decoder, &mut decompressed).map_err(|e| e.to_string())?;
-        let snap: SceneSnapshot = serde_json::from_slice(&decompressed).map_err(|e| e.to_string())?;
-        let scene_rc = Rc::new(RefCell::new(Scen::new()));
-        // restore metadata
-        scene_rc.borrow_mut().name = snap.name.clone();
-        scene_rc.borrow_mut().timestamp = snap.timestamp;
-        for actor_snap in snap.actors {
-            let actor = Actor::from_snapshot(actor_snap).into_rc();
-            Scen::add_actor(&scene_rc, actor);
-        }
-        Ok(scene_rc)
-    }
-}
-
-/// Helper snapshot used for serialization; placed at module scope.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct Snapshot {
-    // identifiers & tags
-    pub tag_tmpl: Option<Tag>,
-    pub tag_snd: Option<Tag>,
-    pub arid: i32,
-
-    // lifetime & playback state
-    pub nfrm_first: i32,
-    pub nfrm_last: i32,
-    pub nfrm_cur: i32,
-    pub anid_cur: i32,
-    pub ccel_cur: i32,
-    pub celn_cur: i32,
-    pub iaev_cur: i32,
-    pub iaev_frm_min: i32,
-    pub iaev_actn_cur: i32,
-    pub iaev_add_cur: i32,
-
-    // location/route
-    pub dxyz_full_rte: Xyz,
-    pub dxyz_rte: Xyz,
-    pub dxyz_subrte: Xyz,
-    pub rtel_cur: Rtel,
-    pub xyz_cur: Xyz,
-    pub dwr_step: f32,
-
-    // flags
-    pub f_on_stage: bool,
-    pub f_frozen: bool,
-    pub f_life_dirty: bool,
-    pub f_prerendered: bool,
-    pub f_use_bmat34_cur: bool,
-    pub f_mode_record: bool,
-    pub f_time_frozen: bool,
-
-    // transform state
-    pub xfrm: Xfrm,
-
-    // container contents
-    pub route: Vec<Rpt>,
-    pub events: Vec<Aev>,
-    pub sound_motions: Vec<Smm>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Debug)]
-pub struct SceneSnapshot {
-    pub name: String,
-    pub timestamp: Option<u64>,
-    pub actors: Vec<Snapshot>,
-}
 
 #[derive(Debug, Clone)]
 pub struct Actor {
@@ -876,147 +666,6 @@ impl Actor {
         self.pglsmm.is_some()
     }
 
-
-    /// Create a serializable snapshot of the actor state.
-    fn snapshot(&self) -> Snapshot {
-        let route = if let Some(p) = &self.pglrpt {
-            p.borrow().items.clone()
-        } else {
-            Vec::new()
-        };
-        let events = if let Some(p) = &self.pggaev {
-            p.borrow().events.clone()
-        } else {
-            Vec::new()
-        };
-        let sound_motions = if let Some(p) = &self.pglsmm {
-            p.borrow().items.clone()
-        } else {
-            Vec::new()
-        };
-        Snapshot {
-            tag_tmpl: self.tag_tmpl.clone(),
-            tag_snd: self.tag_snd.clone(),
-            arid: self.arid,
-            nfrm_first: self.nfrm_first,
-            nfrm_last: self.nfrm_last,
-            nfrm_cur: self.nfrm_cur,
-            anid_cur: self.anid_cur,
-            ccel_cur: self.ccel_cur,
-            celn_cur: self.celn_cur,
-            iaev_cur: self.iaev_cur,
-            iaev_frm_min: self.iaev_frm_min,
-            iaev_actn_cur: self.iaev_actn_cur,
-            iaev_add_cur: self.iaev_add_cur,
-            dxyz_full_rte: self.dxyz_full_rte,
-            dxyz_rte: self.dxyz_rte,
-            dxyz_subrte: self.dxyz_subrte,
-            rtel_cur: self.rtel_cur,
-            xyz_cur: self.xyz_cur,
-            dwr_step: self.dwr_step,
-            f_on_stage: self.f_on_stage,
-            f_frozen: self.f_frozen,
-            f_life_dirty: self.f_life_dirty,
-            f_prerendered: self.f_prerendered,
-            f_use_bmat34_cur: self.f_use_bmat34_cur,
-            f_mode_record: self.f_mode_record,
-            f_time_frozen: self.f_time_frozen,
-            xfrm: self.xfrm.clone(),
-            route,
-            events,
-            sound_motions,
-        }
-    }
-
-    /// Reconstruct actor from a snapshot.
-    fn from_snapshot(s: Snapshot) -> Self {
-        let mut a = Actor::new();
-        a.tag_tmpl = s.tag_tmpl;
-        a.tag_snd = s.tag_snd;
-        a.arid = s.arid;
-        a.nfrm_first = s.nfrm_first;
-        a.nfrm_last = s.nfrm_last;
-        a.nfrm_cur = s.nfrm_cur;
-        a.anid_cur = s.anid_cur;
-        a.ccel_cur = s.ccel_cur;
-        a.celn_cur = s.celn_cur;
-        a.iaev_cur = s.iaev_cur;
-        a.iaev_frm_min = s.iaev_frm_min;
-        a.iaev_actn_cur = s.iaev_actn_cur;
-        a.iaev_add_cur = s.iaev_add_cur;
-        a.dxyz_full_rte = s.dxyz_full_rte;
-        a.dxyz_rte = s.dxyz_rte;
-        a.dxyz_subrte = s.dxyz_subrte;
-        a.rtel_cur = s.rtel_cur;
-        a.xyz_cur = s.xyz_cur;
-        a.dwr_step = s.dwr_step;
-        a.f_on_stage = s.f_on_stage;
-        a.f_frozen = s.f_frozen;
-        a.f_life_dirty = s.f_life_dirty;
-        a.f_prerendered = s.f_prerendered;
-        a.f_use_bmat34_cur = s.f_use_bmat34_cur;
-        a.f_mode_record = s.f_mode_record;
-        a.f_time_frozen = s.f_time_frozen;
-        a.xfrm = s.xfrm.clone();
-        if !s.route.is_empty() || !s.events.is_empty() || !s.sound_motions.is_empty() {
-            let _ = a.create_groups();
-            if let Some(p) = &a.pglrpt {
-                p.borrow_mut().items = s.route.clone();
-            }
-            if let Some(p) = &a.pggaev {
-                p.borrow_mut().events = s.events.clone();
-            }
-            if let Some(p) = &a.pglsmm {
-                p.borrow_mut().items = s.sound_motions.clone();
-            }
-        }
-        a
-    }
-
-    /// Save actor state to a JSON file.
-    ///
-    /// Uses `serde_json` to produce readable text. See
-    /// [`save_to_binary`] for compact/binary format.
-    pub fn save_to_file<P: AsRef<std::path::Path>>(&self, path: P) -> Result<(), String> {
-        let snap = self.snapshot();
-        let json = serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?;
-        std::fs::write(path, json).map_err(|e| e.to_string())
-    }
-
-    /// Save actor state to a compressed binary file.
-    ///
-    /// The snapshot is first serialized to JSON bytes then gzipped. This keeps
-    /// the format simple but reduces the on‑disk size.
-    pub fn save_to_binary<P: AsRef<std::path::Path>>(&self, path: P) -> Result<(), String> {
-        let snap = self.snapshot();
-        let uncompressed = serde_json::to_vec(&snap).map_err(|e| e.to_string())?;
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&uncompressed).map_err(|e| e.to_string())?;
-        let compressed = encoder.finish().map_err(|e| e.to_string())?;
-        std::fs::write(path, compressed).map_err(|e| e.to_string())
-    }
-
-    /// Load actor from a JSON file previously created by `save_to_file`.
-    ///
-    /// Returns a new `Actor` reconstructed from the snapshot.
-    pub fn load_from_file<P: AsRef<std::path::Path>>(path: P) -> Result<Self, String> {
-        let data = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let snap: Snapshot = serde_json::from_str(&data).map_err(|e| e.to_string())?;
-        Ok(Self::from_snapshot(snap))
-    }
-
-    /// Load actor state from a compressed binary file created by [`save_to_binary`].
-    ///
-    /// The data is expected to be gzipped JSON bytes.
-    pub fn load_from_binary<P: AsRef<std::path::Path>>(path: P) -> Result<Self, String> {
-        let compressed = std::fs::read(path).map_err(|e| e.to_string())?;
-        let mut decoder = GzDecoder::new(&compressed[..]);
-        let mut decompressed = Vec::new();
-        std::io::copy(&mut decoder, &mut decompressed).map_err(|e| e.to_string())?;
-        let snap: Snapshot = serde_json::from_slice(&decompressed).map_err(|e| e.to_string())?;
-        Ok(Self::from_snapshot(snap))
-    }
-
     /// Reset the actor to initial state (like the constructor).
     /// Clears all fields and reinitializes sentinels.
     pub fn reset(&mut self) {
@@ -1364,10 +1013,12 @@ impl Actor {
     /// Sets up identity transformation, clears rotation, and initializes scaling.
     pub fn init_xfrm(&mut self) {
         self.xfrm = Xfrm {
-            bmat34_fwd: Bmat34::identity(),
+            //bmat34_fwd: Bmat34::identity(),
+            bmat34_fwd: nalgebra::Matrix3x4::<f32>::identity(),
             aevpull: AevPull::default(),
             r_scale_step: 1.0,
-            bmat34_cur: Bmat34::identity(),
+            //bmat34_cur: Bmat34::identity(),
+            bmat34_cur: nalgebra::Matrix3x4::<f32>::identity(),
             xa_path: 0.0,
             ya_path: 0.0,
             za_path: 0.0,
@@ -1379,7 +1030,8 @@ impl Actor {
     /// Maps to C++: `void _InitXfrmRot(BMAT34 *pbmat34)`
     /// 
     /// Sets the forward rotation matrix and clears angle components.
-    pub fn init_xfrm_rot(&mut self, bmat: Bmat34) {
+    //pub fn init_xfrm_rot(&mut self, bmat: Bmat34) {
+    pub fn init_xfrm_rot(&mut self, bmat: nalgebra::Matrix3x4::<f32>) {
         self.xfrm.bmat34_fwd = bmat;
         self.xfrm.xa_path = 0.0;
         self.xfrm.ya_path = 0.0;
@@ -1770,7 +1422,8 @@ mod tests {
     fn actor_init_xfrm_rot() {
         let mut a = Actor::new();
         
-        let bmat = Bmat34::identity();
+        //let bmat = Bmat34::identity();
+        let bmat = nalgebra::Matrix3x4::<f32>::identity();
         a.init_xfrm_rot(bmat.clone());
         
         // Angles should be zeroed
@@ -1851,7 +1504,8 @@ mod tests {
 
     #[test]
     fn bmat34_identity() {
-        let bmat = Bmat34::identity();
+        //let bmat = Bmat34::identity();
+        let bmat = nalgebra::Matrix3x4::<f32>::identity();
         // Identity matrix should have 1s on diagonal, 0s elsewhere
         let expected = [
             1.0, 0.0, 0.0, 0.0,
