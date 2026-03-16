@@ -1,3 +1,12 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub type Ctg = i32;
+pub type Cno = i32;
+
+// Match C++ ksidInvalid
+pub const KSID_INVALID: i32 = -1;
+
 #[derive(Debug)]
 pub struct Crf; // Placeholder for class CRF; PCRF = *mut CRF
 

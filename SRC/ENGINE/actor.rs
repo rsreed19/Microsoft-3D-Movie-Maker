@@ -112,15 +112,27 @@
 // Idiomatic Rust translation of the C++ `ACTR` constructor.
 
 pub const ARID_NIL: i32 = -1;
-pub const KSID_INVALID: i32 = -1;
-pub const KLW_MAX: i32 = 0x7FFFFFFF;
-pub const KLW_MIN: i32 = -KLW_MAX;
 pub const KNFRM_INVALID: i32 = KLW_MAX;
+
+// Actor event BOM constants (from INC/ACTOR.H)
+pub const KBOM_AET: u32 = 0xc0000000;
+pub const KBOM_AEV: u32 = 0xff000000;
+pub const KBOM_AEVPULL: u32 = 0xfc000000;
+// `KBOM_AEVADD` is `0xffc00000 | (kbomBmat34 >> 10)` in C++.
+// We use the base form here; if Bmat34 is available, update accordingly.
+pub const KBOM_AEVADD: u32 = 0xffc00000;
 
 /// Minimal types to model C++ pointers used in `ACTR`.
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::io::Write;
+
+use super::tagman::Tag;
+use super::tmpl::Tmpl;
+use super::body::Body;
+use super::scene::Scen;
+
+use bitflags::bitflags;
 
 // compression utilities for binary serialization
 use flate2::{write::GzEncoder, read::GzDecoder, Compression};
@@ -174,12 +186,94 @@ impl Rtel {
     }
 }
 
+/// Actor Event Type (AET) — matches C++ `enum AET` in `INC/ACTOR.H`.
+///
+/// This is used in `Aev` to describe which variable payload is stored in the
+/// event list.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Aet {
+    Add = 0,    // Add Actor onstage: aevadd - internal (no api)
+    Actn = 1,   // Animate Actor
+    Cost = 2,   // Set Costume
+    RotF = 3,   // Transform Actor rotate (forward)
+    Pull = 4,   // Transform Actor Pull
+    Size = 5,   // Transform Actor size uniformly
+    Snd = 6,    // Play a sound
+    Move = 7,   // Translate the path at this point
+    Freeze = 8, // Freeze (or Un) Actor
+    Tweak = 9,  // Path tweak
+    Step = 10,  // Force step size (e.g., float, wait)
+    Rem = 11,   // Remove an actor from the stage
+    RotH = 12,  // Single frame rotation
+    Lim = 13,   // Limit marker
+}
+
+bitflags! {
+    /// Actor Event Type flags (FAET) — maps to C++ `faet*` bitflags.
+    ///
+    /// Each flag corresponds to an `Aet` value, where `faetX = 1 << aetX`.
+    pub struct Faet: u32 {
+        const NIL   = 0;
+        const ADD   = 1 << (Aet::Add as u32);
+        const ACTN  = 1 << (Aet::Actn as u32);
+        const COST  = 1 << (Aet::Cost as u32);
+        const ROTF  = 1 << (Aet::RotF as u32);
+        const PULL  = 1 << (Aet::Pull as u32);
+        const SIZE  = 1 << (Aet::Size as u32);
+        const SND   = 1 << (Aet::Snd as u32);
+        const MOVE  = 1 << (Aet::Move as u32);
+        const FREEZE= 1 << (Aet::Freeze as u32);
+        const TWEAK = 1 << (Aet::Tweak as u32);
+        const STEP  = 1 << (Aet::Step as u32);
+        const REM   = 1 << (Aet::Rem as u32);
+        const ROTH  = 1 << (Aet::RotH as u32);
+        const LIM   = 1 << (Aet::Lim as u32);
+    }
+}
+
+impl Default for Aet {
+    fn default() -> Self {
+        Aet::Add
+    }
+}
+
+impl From<Aet> for i32 {
+    fn from(aet: Aet) -> Self {
+        aet as i32
+    }
+}
+
+impl std::convert::TryFrom<i32> for Aet {
+    type Error = i32;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Aet::Add),
+            1 => Ok(Aet::Actn),
+            2 => Ok(Aet::Cost),
+            3 => Ok(Aet::RotF),
+            4 => Ok(Aet::Pull),
+            5 => Ok(Aet::Size),
+            6 => Ok(Aet::Snd),
+            7 => Ok(Aet::Move),
+            8 => Ok(Aet::Freeze),
+            9 => Ok(Aet::Tweak),
+            10 => Ok(Aet::Step),
+            11 => Ok(Aet::Rem),
+            12 => Ok(Aet::RotH),
+            13 => Ok(Aet::Lim),
+            other => Err(other),
+        }
+    }
+}
+
 /// Actor Event (AEV) — fixed part of an event record in the GG.
 /// From INC/ACTOR.H: struct AEV.
 /// Variable data follows this in the GG.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Aev {
-    pub aet: i32,       // Actor Event Type
+    pub aet: Aet,       // Actor Event Type
     pub nfrm: i32,      // Absolute frame number
     pub rtel: Rtel,     // Route location for this event
 }
@@ -193,6 +287,37 @@ pub struct Smm {
     // aevsnd data would follow
     pub aevsnd: Aevsnd,
 }
+
+/// Sound data that follows an AEV in the original C++ (AEVSND).
+///
+/// This mirrors the `AEVSND` struct from `INC/ACTOR.H`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Aevsnd {
+    pub f_loop: bool,   // loop count
+    pub f_queue: bool,  // queued sound
+    pub vlm: i32,       // volume
+    pub celn: i32,      // motion match : ivNil if not
+    pub sty: i32,       // sound type
+    pub f_no_sound: bool, // no sound
+    pub chid: Chid,      // user sound requires chid
+    pub tag: Tag,
+}
+
+impl Default for Aevsnd {
+    fn default() -> Self {
+        Self {
+            f_loop: false,
+            f_queue: false,
+            vlm: 0,
+            celn: -1, // smmNil
+            sty: 0,
+            f_no_sound: false,
+            chid: 0,
+            tag: Tag::invalid(),
+        }
+    }
+}
+
 
 // #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 // pub struct Bmat34 {
@@ -234,14 +359,28 @@ impl Default for AevPull {
     }
 }
 
+/// Add event variable payload (from INC/ACTOR.H: struct AEVADD).
+/// Stored in the variable portion of an AEV record for Aet::Add events.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct AevAdd {
+    pub dxr: f32,  // Translation in x for this subroute
+    pub dyr: f32,  // Translation in y for this subroute
+    pub dzr: f32,  // Translation in z for this subroute
+    pub xa: f32,   // Single point orientation
+    pub ya: f32,   // Single point orientation
+    pub za: f32,   // Single point orientation
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Xfrm {
     // Transformation state for actor (from INC/ACTOR.H: struct XFRM)
     //pub bmat34_fwd: Bmat34,     // Rotation fwd: path rotation post applied
+    #[serde(skip)]
     pub bmat34_fwd: nalgebra::Matrix3x4<f32>,     // Rotation fwd: path rotation post applied
     pub aevpull: AevPull,       // Stretching (pulling) constants
     pub r_scale_step: f32,      // Uniform scaling to be applied to step size
     //pub bmat34_cur: Bmat34,     // Path independent single frame & static rotation
+    #[serde(skip)]
     pub bmat34_cur: nalgebra::Matrix3x4<f32>,     // Path independent single frame & static rotation
     pub xa_path: f32,            // Path portion of rotation (x angle)
     pub ya_path: f32,            // Path portion of rotation (y angle)
@@ -651,6 +790,47 @@ impl Actor {
         self.pscen.as_ref().and_then(Weak::upgrade).is_some()
     }
 
+    /// Set the scene this actor belongs to and create its body.
+    /// Maps to C++: `void ACTR::SetPscen(SCEN *pscen)`
+    pub fn set_pscen(&mut self, pscen: Rc<RefCell<Scen>>) -> Result<(), String> {
+        // Ensure we don't reassign to a different scene.
+        if let Some(existing_weak) = &self.pscen {
+            if let Some(existing) = existing_weak.upgrade() {
+                if !Rc::ptr_eq(&existing, &pscen) {
+                    return Err("SetPscen logic error".to_string());
+                }
+                // Scene already set; body must also already exist.
+                if self.pbody.is_none() {
+                    return Err("Bad body pointer".to_string());
+                }
+                return Ok(());
+            }
+        }
+
+        // If we already have a body, this is an error.
+        if self.pbody.is_some() {
+            return Err("Bad body pointer".to_string());
+        }
+
+        self.pscen = Some(Rc::downgrade(&pscen));
+
+        // Create the body parts from the template.
+        let body_opt = self
+            .ptmpl
+            .as_ref()
+            .and_then(|tmpl| tmpl.borrow().pbody_create());
+
+        if let Some(body) = body_opt {
+            body
+                .borrow_mut()
+                .set_bwld(pscen.borrow().pmvie().pbwld());
+            self.pbody = Some(body);
+            Ok(())
+        } else {
+            Err("Failed to create body".to_string())
+        }
+    }
+
     /// Check if the actor has events.
     pub fn has_events(&self) -> bool {
         self.pggaev.is_some()
@@ -686,17 +866,123 @@ impl Actor {
 
     /// Add a route point to the actor's path.
     /// Maps to C++: `bool _FInsertGgRpt(long irpt, RPT *prpt, BRS dwrPrior)`
-    /// 
-    /// In a full implementation, this would insert into the GL route container.
-    /// For now, simulates adding a route point and marks route as modified.
-    pub fn add_route_point(&mut self, rpt: Rpt) -> Result<(), String> {
+    ///
+    /// This helper adds a point at the end of the current route, computing
+    /// the distance from the prior point to the new point automatically.
+    pub fn add_route_point(&mut self, mut rpt: Rpt) -> Result<(), String> {
         if self.pglrpt.is_none() {
             self.create_groups()?;
         }
-        // push into the real route container if present
-        if let Some(pgl) = &self.pglrpt {
-            pgl.borrow_mut().items.push(rpt);
+
+        // Determine the prior distance (dwrPrior) from the existing last point.
+        // If there is no prior point, this is the start of the route.
+        let dwr_prior = if let Some(pgl) = &self.pglrpt {
+            let gl = pgl.borrow();
+            if let Some(last) = gl.items.last() {
+                let dx = rpt.xyz.dxr - last.xyz.dxr;
+                let dy = rpt.xyz.dyr - last.xyz.dyr;
+                let dz = rpt.xyz.dzr - last.xyz.dzr;
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            } else {
+                R_ZERO
+            }
+        } else {
+            R_ZERO
+        };
+
+        // New end-of-route nodes must have dwr == 0 (end-of-subroute)
+        rpt.dwr = R_ZERO;
+
+        // Insert at end of route
+        self._f_insert_gg_rpt(self.route_point_count() as i32, &mut rpt, dwr_prior)
+    }
+
+    /// Return the current number of route points.
+    fn route_point_count(&self) -> usize {
+        self.pglrpt
+            .as_ref()
+            .map(|pgl| pgl.borrow().items.len())
+            .unwrap_or(0)
+    }
+
+    /// Insert a node point *prpt in the route.
+    /// Maps to C++: `bool _FInsertGgRpt(long irpt, RPT *prpt, BRS dwrPrior)`
+    ///
+    /// This mimics the C++ route node insertion logic, keeping distances
+    /// between points consistent and protecting against pathological
+    /// zero-length segments.
+    pub fn _f_insert_gg_rpt(
+        &mut self,
+        irpt: i32,
+        prpt: &mut Rpt,
+        dwr_prior: f32,
+    ) -> Result<(), String> {
+        if self.pglrpt.is_none() {
+            self.create_groups()?;
         }
+
+        let pgl = self
+            .pglrpt
+            .as_ref()
+            .expect("Route group should exist");
+        let mut gl = pgl.borrow_mut();
+
+        let ivmac = gl.items.len() as i32;
+        if irpt < 0 || irpt > ivmac {
+            return Err("Invalid route insertion index".to_string());
+        }
+
+        // Distance from the previous node to the node after the inserted node.
+        // Used to split the segment when inserting in the middle of the route.
+        let mut dwr_total = R_ZERO;
+
+        if irpt > 0 {
+            let prev_idx = (irpt - 1) as usize;
+            let mut prev = gl.items[prev_idx];
+            dwr_total = prev.dwr;
+
+            if dwr_total != R_ZERO {
+                // Adjust the distance from the previous point to this new point.
+                let mut new_dwr = dwr_prior;
+                if new_dwr == R_ZERO {
+                    new_dwr = R_EPS; // Prevent pathological zero-length steps
+                }
+                prev.dwr = new_dwr;
+                gl.items[prev_idx] = prev;
+            } else {
+                debug_assert!(
+                    dwr_prior == R_ZERO,
+                    "Illegal distance when inserting into end-of-route segment"
+                );
+            }
+        }
+
+        // Insert the new node.
+        gl.items.insert(irpt as usize, *prpt);
+
+        // If not inserting at the end, adjust the inserted node's dwr
+        // so the total distance along the original segment is preserved.
+        if (irpt as usize) < gl.items.len() - 1 {
+            let mut inserted = gl.items[irpt as usize];
+            if inserted.dwr != R_ZERO {
+                if dwr_total == R_ZERO {
+                    return Err("Overwriting end of route".to_string());
+                }
+                let mut new_dwr = dwr_total - dwr_prior;
+                if new_dwr <= R_ZERO {
+                    new_dwr = R_EPS; // Prevent pathological zero-length steps
+                }
+                inserted.dwr = new_dwr;
+                gl.items[irpt as usize] = inserted;
+                *prpt = inserted;
+            }
+        } else {
+            // End-of-subroute node must have dwr == 0
+            if prpt.dwr != R_ZERO {
+                return Err("Invalid end sub-node dwr".to_string());
+            }
+        }
+
         self.f_life_dirty = true;
         Ok(())
     }
@@ -1233,6 +1519,21 @@ mod tests {
     }
 
     #[test]
+    fn actor_set_pscen_creates_body() {
+        let mut a = Actor::new();
+        a.ptmpl = Some(Rc::new(RefCell::new(Tmpl::default())));
+
+        let scen = Rc::new(RefCell::new(Scen::default()));
+        let result = a.set_pscen(scen.clone());
+        assert!(result.is_ok());
+        assert!(a.has_scene());
+        assert!(a.has_body());
+
+        // Re-setting with the same scene should be a no-op
+        assert!(a.set_pscen(scen).is_ok());
+    }
+
+    #[test]
     fn actor_life_dirty_flag() {
         let mut a = Actor::new();
         assert!(!a.is_life_dirty());
@@ -1536,6 +1837,27 @@ mod tests {
     }
 
     #[test]
+    fn actor_insert_route_point_adjusts_distances() {
+        let mut a = Actor::new();
+        a.create_groups().expect("Create groups");
+
+        // Start with two points separated by distance 2.0
+        a.add_route_point(Rpt { xyz: Xyz::zero(), dwr: 0.0 }).unwrap();
+        a.add_route_point(Rpt { xyz: Xyz::new(2.0, 0.0, 0.0), dwr: 0.0 }).unwrap();
+        assert_eq!(a.pglrpt.as_ref().unwrap().borrow().items[0].dwr, 2.0);
+
+        // Insert a middle point at (1,0,0) splitting the original segment in half.
+        let mut mid = Rpt { xyz: Xyz::new(1.0, 0.0, 0.0), dwr: 1.0 };
+        a._f_insert_gg_rpt(1, &mut mid, 1.0).unwrap();
+
+        let gl = a.pglrpt.as_ref().unwrap().borrow();
+        assert_eq!(gl.items.len(), 3);
+        assert_eq!(gl.items[0].dwr, 1.0);
+        assert_eq!(gl.items[1].dwr, 1.0);
+        assert_eq!(gl.items[2].dwr, 0.0);
+    }
+
+    #[test]
     fn actor_clear_route() {
         let mut a = Actor::new();
         a.create_groups().expect("Create groups");
@@ -1586,7 +1908,7 @@ mod tests {
     fn actor_add_event() {
         let mut a = Actor::new();
         let aev = Aev {
-            aet: 1,
+            aet: Aet::Actn,
             nfrm: 20,
             rtel: Rtel::default(),
         };
@@ -1603,8 +1925,8 @@ mod tests {
     fn actor_add_event_updates_timeline() {
         let mut a = Actor::new();
         
-        let aev1 = Aev { aet: 1, nfrm: 10, rtel: Rtel::default() };
-        let aev2 = Aev { aet: 2, nfrm: 30, rtel: Rtel::default() };
+        let aev1 = Aev { aet: Aet::Actn, nfrm: 10, rtel: Rtel::default() };
+        let aev2 = Aev { aet: Aet::Cost, nfrm: 30, rtel: Rtel::default() };
         
         a.add_event(aev1).expect("Add first event");
         a.add_event(aev2).expect("Add second event");
@@ -1627,7 +1949,7 @@ mod tests {
     fn actor_remove_event_with_events() {
         let mut a = Actor::new();
         a.create_groups().expect("Create groups");
-        let aev = Aev { aet: 1, nfrm: 10, rtel: Rtel::default() };
+        let aev = Aev { aet: Aet::Actn, nfrm: 10, rtel: Rtel::default() };
         a.add_event(aev).expect("Add event");
         assert_eq!(a.pggaev.as_ref().unwrap().borrow().events.len(), 1);
         let result = a.remove_event(0);
@@ -1641,7 +1963,7 @@ mod tests {
         let mut a = Actor::new();
         a.create_groups().expect("Create groups");
         
-        let aev = Aev { aet: 1, nfrm: 10, rtel: Rtel::default() };
+        let aev = Aev { aet: Aet::Actn, nfrm: 10, rtel: Rtel::default() };
         a.add_event(aev).expect("Add event");
         
         assert!(a.pggaev.is_some());
@@ -1665,7 +1987,7 @@ mod tests {
         let mut a = Actor::new();
         a.create_groups().expect("Create groups");
         
-        let aev = Aev { aet: 1, nfrm: 20, rtel: Rtel::default() };
+        let aev = Aev { aet: Aet::Actn, nfrm: 20, rtel: Rtel::default() };
         a.add_event(aev).expect("Add event");
         
         // Should find event after frame 15 and return index 0
@@ -1679,8 +2001,8 @@ mod tests {
         let mut a = Actor::new();
         a.create_groups().expect("Create groups");
         a.f_life_dirty = true;
-        a.add_event(Aev { aet: 1, nfrm: 5, rtel: Rtel::default() }).unwrap();
-        a.add_event(Aev { aet: 1, nfrm: 15, rtel: Rtel::default() }).unwrap();
+        a.add_event(Aev { aet: Aet::Actn, nfrm: 5, rtel: Rtel::default() }).unwrap();
+        a.add_event(Aev { aet: Aet::Actn, nfrm: 15, rtel: Rtel::default() }).unwrap();
         
         let result = a.compute_lifetime();
         assert!(result.is_ok());
@@ -1696,7 +2018,7 @@ mod tests {
     #[test]
     fn actor_add_sound_motion() {
         let mut a = Actor::new();
-        let smm = Smm { aev: Aev { aet: 1, nfrm: 5, rtel: Rtel::default() } };
+        let smm = Smm { aev: Aev { aet: Aet::Actn, nfrm: 5, rtel: Rtel::default() }, aevsnd: Aevsnd::default() };
         let res = a.add_sound_motion(smm);
         assert!(res.is_ok());
         assert!(a.pglsmm.is_some());
@@ -1708,7 +2030,7 @@ mod tests {
         let mut a = Actor::new();
         a.create_groups().expect("Create groups");
         assert!(a.pglsmm.is_some());
-        a.add_sound_motion(Smm { aev: Aev { aet: 1, nfrm: 5, rtel: Rtel::default() } }).unwrap();
+        a.add_sound_motion(Smm { aev: Aev { aet: Aet::Actn, nfrm: 5, rtel: Rtel::default() }, aevsnd: Aevsnd::default() }).unwrap();
         assert_eq!(a.pglsmm.as_ref().unwrap().borrow().items.len(), 1);
         a.clear_sound_motions();
         assert!(a.pglsmm.is_none());
@@ -1733,8 +2055,8 @@ mod tests {
         a.dxyz_full_rte = Xyz::new(9.0, 9.0, 9.0);
         a.xfrm.xa_path = 45.0;
         a.add_route_point(Rpt { xyz: Xyz::new(1.0,2.0,3.0), dwr: 2.0 }).unwrap();
-        a.add_event(Aev { aet: 1, nfrm: 3, rtel: Rtel::default() }).unwrap();
-        a.add_sound_motion(Smm { aev: Aev { aet: 2, nfrm: 4, rtel: Rtel::default() } }).unwrap();
+        a.add_event(Aev { aet: Aet::Actn, nfrm: 3, rtel: Rtel::default() }).unwrap();
+        a.add_sound_motion(Smm { aev: Aev { aet: Aet::Cost, nfrm: 4, rtel: Rtel::default() }, aevsnd: Aevsnd::default() }).unwrap();
 
         let mut file = std::env::temp_dir();
         file.push("actor.json");
@@ -1769,7 +2091,7 @@ mod tests {
         a.nfrm_last = 15;
         a.nfrm_cur = 10;
         a.add_route_point(Rpt { xyz: Xyz::new(2.0,4.0,6.0), dwr: 1.0 }).unwrap();
-        a.add_event(Aev { aet: 2, nfrm: 8, rtel: Rtel::default() }).unwrap();
+        a.add_event(Aev { aet: Aet::Cost, nfrm: 8, rtel: Rtel::default() }).unwrap();
 
         let mut file = std::env::temp_dir();
         file.push("actor.bin");
@@ -2118,7 +2440,7 @@ mod tests {
         scene.borrow_mut().set_name("BinScene");
         let a = Actor::new().into_rc();
         a.borrow_mut().set_arid(9);
-        a.borrow_mut().add_event(Aev { aet: 1, nfrm: 7, rtel: Rtel::default() }).unwrap();
+        a.borrow_mut().add_event(Aev { aet: Aet::Actn, nfrm: 7, rtel: Rtel::default() }).unwrap();
         Scen::add_actor(&scene, Rc::clone(&a));
 
         let mut file = std::env::temp_dir();
